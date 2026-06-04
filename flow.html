@@ -1,0 +1,1362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>UE5 蓝图编辑器 - Canvas 实现 (完整可运行版)</title>
+    <style>
+        :root { --bg: #121212; --panel-bg: #1e1e1e; --border: #333; --text: #ddd; --text-dim: #888; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+            background: var(--bg); color: var(--text);
+            height: 100vh; display: flex; overflow: hidden;
+            user-select: none; -webkit-user-select: none;
+        }
+        .sidebar {
+            width: 180px; background: var(--panel-bg); padding: 16px;
+            border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; z-index: 100;
+        }
+        .sidebar h3 { color: #ccc; font-size: 14px; margin-bottom: 2px; }
+        .node-item {
+            padding: 9px 14px; border-radius: 6px; cursor: grab; font-size: 13px; font-weight: 600;
+            transition: filter 0.2s, transform 0.15s;
+        }
+        .node-item:active { cursor: grabbing; transform: scale(0.96); }
+        .node-item:hover { filter: brightness(1.25); }
+        .node-item.event { background: #c44536; }
+        .node-item.print { background: #3b6fb6; }
+        .node-item.branch { background: #8e44ad; }
+        .node-item.max { background: #e67e22; }
+        .node-item.numtostr { background: #2ecc71; }
+        .node-item.delay { background: #9b59b6; }
+        .node-item.textvar { background: #27ae60; }
+        .node-item.numbervar { background: #f39c12; }
+        .sidebar .hint { margin-top: auto; font-size: 11px; color: var(--text-dim); line-height: 1.5; }
+        .sidebar .hint span { color: #ff0; font-weight: bold; }
+        .main-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+        .canvas-container { flex: 1; position: relative; overflow: hidden; background: #1a1a1a; cursor: default; }
+        .canvas-container.grabbing { cursor: grabbing; }
+        .canvas-container.crosshair-cursor { cursor: crosshair; }
+        canvas#mainCanvas { display: block; position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        .output-panel-wrapper {
+            background: var(--panel-bg); border-top: 2px solid #444; display: flex; flex-direction: column;
+            overflow: hidden; flex-shrink: 0;
+        }
+        .resize-handle { height: 6px; background: #444; cursor: ns-resize; }
+        .resize-handle:hover { background: #666; }
+        .output-toolbar {
+            display: flex; align-items: center; padding: 6px 14px; gap: 8px;
+            background: var(--panel-bg); border-bottom: 1px solid var(--border); flex-shrink: 0; flex-wrap: wrap;
+        }
+        .output-toolbar button {
+            background: #3b6fb6; border: none; color: white; padding: 5px 12px;
+            border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500;
+            transition: background 0.2s;
+        }
+        .output-toolbar button:hover { background: #4d8fd9; }
+        .output-toolbar button.stop-state { background: #c44536; }
+        .output-toolbar button.debug-run-btn { background: #e67e22; }
+        .output-toolbar button.debug-run-btn:hover { background: #f39c12; }
+        .output-toolbar button.debug-run-btn.stop-state { background: #c44536; }
+        .output-toolbar button.debug-btn { background: #555; }
+        .output-toolbar button.debug-btn:hover { background: #777; }
+        .output-toolbar button.debug-btn.active { background: #27ae60; }
+        .output-toolbar button.debug-btn.active:hover { background: #2ecc71; }
+        .output-toolbar button.export-btn, .output-toolbar button.import-btn { background: #555; }
+        .output-toolbar button.export-btn:hover, .output-toolbar button.import-btn:hover { background: #777; }
+        .output-log {
+            flex: 1; overflow-y: auto; padding: 8px 14px;
+            font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; font-size: 13px; min-height: 0;
+        }
+        .log-line {
+            padding: 3px 6px; border-bottom: 1px solid #2a2a2a; border-radius: 3px;
+            white-space: pre-wrap; word-break: break-all;
+        }
+        .log-line.clickable { cursor: pointer; color: #ffd740; }
+        .log-line.clickable:hover { background: #2a2a2a; text-decoration: underline; }
+    </style>
+</head>
+<body>
+<div class="sidebar">
+    <h3>📦 节点库</h3>
+    <div class="node-item event" draggable="true" data-type="event">开始</div>
+    <div class="node-item print" draggable="true" data-type="print">打印文本</div>
+    <div class="node-item branch" draggable="true" data-type="branch">分支</div>
+    <div class="node-item max" draggable="true" data-type="max">最大值</div>
+    <div class="node-item numtostr" draggable="true" data-type="num_to_str">数字转文本</div>
+    <div class="node-item delay" draggable="true" data-type="delay">延迟</div>
+    <div class="node-item textvar" draggable="true" data-type="text_var">文本</div>
+    <div class="node-item numbervar" draggable="true" data-type="number_var">数字</div>
+    <div class="hint"><span>红色*</span> = 必需连线<br><span>白色</span> = 执行流 <span>蓝色</span> = 数据流<br>右键节点：<span>切换断点</span></div>
+</div>
+
+<div class="main-area">
+    <div class="canvas-container" id="canvasContainer">
+        <canvas id="mainCanvas"></canvas>
+    </div>
+    <div class="output-panel-wrapper" id="outputPanelWrapper" style="height:130px;">
+        <div class="resize-handle" id="resizeHandle"></div>
+        <div class="output-toolbar">
+            <button id="toggleBtn">▶ 运行</button>
+            <button id="debugBtn" class="debug-run-btn">🐞 Debug</button>
+            <button id="pauseBtn" class="debug-btn" style="display:none;" disabled>⏯ 暂停</button>
+            <button id="stepBtn" class="debug-btn" style="display:none;" disabled>⏭ 单步</button>
+            <button id="clearBtn">🗑 清空日志</button>
+            <button id="exportBtn" class="export-btn">📥 导出</button>
+            <button id="importBtn" class="import-btn">📤 导入</button>
+            <input type="file" id="importFileInput" accept=".json" style="display:none">
+        </div>
+        <div class="output-log" id="logContainer"></div>
+    </div>
+</div>
+
+<script>
+(function() {
+    const canvasContainer = document.getElementById('canvasContainer');
+    const canvas = document.getElementById('mainCanvas');
+    const ctx = canvas.getContext('2d');
+    const logContainer = document.getElementById('logContainer');
+    const outputPanelWrapper = document.getElementById('outputPanelWrapper');
+    const resizeHandle = document.getElementById('resizeHandle');
+    const toggleBtn = document.getElementById('toggleBtn');
+    const debugBtn = document.getElementById('debugBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const stepBtn = document.getElementById('stepBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const exportBtn = document.getElementById('exportBtn');
+    const importBtn = document.getElementById('importBtn');
+    const importFileInput = document.getElementById('importFileInput');
+
+    // ---------- 状态 ----------
+    let nodes = [];
+    let connections = [];
+    let nodeIdCounter = 0;
+    let connectionIdCounter = 0;
+    let panX = 0, panY = 0, scale = 1;
+    let selectedNodeId = null;
+    let selectedConnectionId = null;
+    let isRunning = false;
+    let maxZIndex = 10;
+
+    let isPanning = false, lastMouseX = 0, lastMouseY = 0;
+    let nodeDragInfo = null;
+    const DRAG_THRESHOLD = 3;
+    let isDraggingConnection = false, dragStartPin = null, tempLineEnd = null;
+
+    const historyStack = [];
+    let historyIndex = -1;
+    const MAX_HISTORY = 50;
+
+    let activeInput = null;
+    let blinkTimer = null;
+
+    let stepperRepeat = null;
+    let stepperRepeatDir = null;
+    let stepperRepeatNodeId = null;
+    let stepperRepeatPinKey = null;
+    let stepperActive = null;
+
+    let debugMode = false;
+    let debugState = {
+        isPaused: false,
+        stepMode: false,
+        pausePromise: null,
+        resolvePause: null,
+        currentExecuting: null
+    };
+
+    function updateDebugButtons() {
+        if (isRunning) {
+            if (debugMode) {
+                toggleBtn.style.display = 'none';
+                debugBtn.style.display = 'inline-block';
+            } else {
+                toggleBtn.style.display = 'inline-block';
+                debugBtn.style.display = 'none';
+            }
+        } else {
+            toggleBtn.style.display = 'inline-block';
+            debugBtn.style.display = 'inline-block';
+        }
+        pauseBtn.style.display = isRunning ? 'inline-block' : 'none';
+        stepBtn.style.display = (debugMode && isRunning) ? 'inline-block' : 'none';
+        if (isRunning && !debugState.isPaused) {
+            pauseBtn.disabled = false;
+            stepBtn.disabled = true;
+            pauseBtn.textContent = '⏯ 暂停';
+            pauseBtn.classList.remove('active');
+        } else if (debugState.isPaused) {
+            pauseBtn.disabled = false;
+            stepBtn.disabled = false;
+            pauseBtn.textContent = '▶ 继续';
+            pauseBtn.classList.add('active');
+        } else {
+            pauseBtn.disabled = true;
+            stepBtn.disabled = true;
+            pauseBtn.textContent = '⏯ 暂停';
+            pauseBtn.classList.remove('active');
+        }
+    }
+
+    function pauseAll() {
+        if (!debugState.pausePromise) {
+            debugState.pausePromise = new Promise(resolve => {
+                debugState.resolvePause = resolve;
+            });
+        }
+        debugState.isPaused = true;
+        return debugState.pausePromise;
+    }
+
+    function resumeAll() {
+        if (debugState.resolvePause) {
+            debugState.resolvePause();
+            debugState.pausePromise = null;
+            debugState.resolvePause = null;
+        }
+        debugState.isPaused = false;
+    }
+
+    async function handleDebugPause(nodeId) {
+        const node = nodes.find(n => n.id === nodeId);
+        if (!node) return;
+        // 断点触发
+        if (node.breakpoint && !debugState.isPaused) {
+            debugState.currentExecuting = nodeId;
+            addLog(`🔴 断点触发于 ${getNodeDef(node.type).label} (${nodeId})`, nodeId);
+            updateDebugButtons();
+            centerOnNode(nodeId);
+            forceRender();
+            await pauseAll();
+            forceRender();
+            // 断点恢复后，如果处于stepMode且是同一节点，清除stepMode避免重复暂停
+            if (debugState.stepMode && debugState.currentExecuting === nodeId) {
+                debugState.stepMode = false;
+            }
+            return;
+        }
+        // 全局暂停
+        if (debugState.isPaused) {
+            debugState.currentExecuting = nodeId;
+            updateDebugButtons();
+            forceRender();
+            await pauseAll();
+            forceRender();
+            // 恢复后如果是stepMode，保持stepMode但不在此节点再次暂停
+            return;
+        }
+        // 单步模式：仅对新节点有效，且不是从暂停恢复时
+        if (debugState.stepMode) {
+            debugState.stepMode = false;
+            debugState.currentExecuting = nodeId;
+            updateDebugButtons();
+            forceRender();
+            await pauseAll();
+            forceRender();
+        }
+    }
+
+    function resumeDebug() {
+        resumeAll();
+        updateDebugButtons();
+        forceRender();
+    }
+
+    function stepDebug() {
+        if (debugState.isPaused) {
+            debugState.stepMode = true;
+            resumeAll();
+            updateDebugButtons();
+            forceRender();
+        }
+    }
+
+    function toggleBreakpoint(nodeId) {
+        const node = nodes.find(n => n.id === nodeId);
+        if (node) {
+            node.breakpoint = !node.breakpoint;
+            addLog(`${node.breakpoint ? '🔴 设置断点' : '⚪ 移除断点'} (${nodeId})`, nodeId);
+            forceRender();
+        }
+    }
+
+    canvasContainer.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const pos = getCanvasPos(e);
+        const nodeHit = hitTestNode(pos.worldX, pos.worldY);
+        if (nodeHit) {
+            selectNode(nodeHit.id);
+            toggleBreakpoint(nodeHit.id);
+            return;
+        }
+        clearAllSelections();
+    });
+
+    let renderScheduled = false;
+    function scheduleRender() { if (!renderScheduled) { renderScheduled = true; requestAnimationFrame(() => { renderScheduled = false; render(); }); } }
+    function forceRender() { renderScheduled = false; render(); }
+
+    function getCanvasPos(e) {
+        const rect = canvasContainer.getBoundingClientRect();
+        return {
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
+            worldX: (e.clientX - rect.left - panX) / scale,
+            worldY: (e.clientY - rect.top - panY) / scale
+        };
+    }
+
+    function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvasContainer.clientWidth;
+        const h = canvasContainer.clientHeight;
+        if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+            canvas.width = w * dpr;
+            canvas.height = h * dpr;
+            canvas.style.width = w + 'px';
+            canvas.style.height = h + 'px';
+            ctx.setTransform(1,0,0,1,0,0);
+            ctx.scale(dpr, dpr);
+        }
+    }
+
+    function getNodeDef(type) {
+        const defs = {
+            'event': { label:'开始', headerColor:'#c44536', inputs:[], outputs:[{id:'exec_out',label:'',dataType:'exec',isSource:true}], inputBoxes:[] },
+            'print': { label:'打印文本', headerColor:'#3b6fb6', inputs:[{id:'exec_in',label:'',dataType:'exec',isSource:false},{id:'str',label:'文本',dataType:'string',isSource:false,required:true}], outputs:[{id:'exec_out',label:'',dataType:'exec',isSource:true}], inputBoxes:[] },
+            'branch': { label:'分支', headerColor:'#8e44ad', inputs:[{id:'exec_in',label:'',dataType:'exec',isSource:false},{id:'cond',label:'条件',dataType:'bool',isSource:false}], outputs:[{id:'true',label:'真',dataType:'exec',isSource:true},{id:'false',label:'假',dataType:'exec',isSource:true}], inputBoxes:[] },
+            'max': { label:'最大值', headerColor:'#e67e22', inputs:[{id:'exec_in',label:'',dataType:'exec',isSource:false},{id:'a',label:'A',dataType:'int',isSource:false},{id:'b',label:'B',dataType:'int',isSource:false}], outputs:[{id:'exec_out',label:'',dataType:'exec',isSource:true},{id:'max',label:'最大值',dataType:'int',isSource:true}], inputBoxes:[{pinKey:'a',type:'number',placeholder:'A',defaultValue:'0', showSteppers:true, step:1},{pinKey:'b',type:'number',placeholder:'B',defaultValue:'0', showSteppers:true, step:1}] },
+            'num_to_str': { label:'数字转文本', headerColor:'#2ecc71', inputs:[{id:'exec_in',label:'',dataType:'exec',isSource:false},{id:'num',label:'数字',dataType:'int',isSource:false,required:true}], outputs:[{id:'exec_out',label:'',dataType:'exec',isSource:true},{id:'str',label:'文本',dataType:'string',isSource:true}], inputBoxes:[] },
+            'delay': { label:'延迟', headerColor:'#9b59b6', inputs:[{id:'exec_in',label:'',dataType:'exec',isSource:false},{id:'duration',label:'秒',dataType:'float',isSource:false,required:true}], outputs:[{id:'exec_out',label:'',dataType:'exec',isSource:true}], inputBoxes:[] },
+            'text_var': { label:'文本', headerColor:'#27ae60', inputs:[], outputs:[{id:'value',label:'文本',dataType:'string',isSource:true}], inputBoxes:[{pinKey:'value',type:'text',placeholder:'输入文本',defaultValue:'Hello World'}] },
+            'number_var': { label:'数字', headerColor:'#f39c12', inputs:[], outputs:[{id:'value',label:'数字',dataType:'float',isSource:true}], inputBoxes:[{pinKey:'value',type:'number',placeholder:'输入数字',defaultValue:'0',step:'any', showSteppers:true, step:1}] }
+        };
+        return defs[type] || null;
+    }
+
+    const PIN_ROW_HEIGHT = 22, HEADER_HEIGHT = 28, NODE_PADDING_X = 14, NODE_PADDING_Y = 8;
+    const INPUT_BOX_HEIGHT = 28, INPUT_BOX_MARGIN = 6, MIN_NODE_WIDTH = 170;
+    const PIN_RADIUS = 6, PIN_HIT_RADIUS = 10;
+    const STEPPER_BTN_WIDTH = 14;
+
+    function calcNodeDimensions(node) {
+        const def = getNodeDef(node.type);
+        if (!def) return { width: MIN_NODE_WIDTH, height: 60 };
+        ctx.font = 'bold 13px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+        const titleW = ctx.measureText(def.label).width + NODE_PADDING_X*2;
+        ctx.font = '11px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+        let maxLeftW = 0, maxRightW = 0;
+        def.inputs.forEach(p => { const t = p.label + (p.required ? '*' : ''); maxLeftW = Math.max(maxLeftW, ctx.measureText(t).width); });
+        def.outputs.forEach(p => { maxRightW = Math.max(maxRightW, ctx.measureText(p.label).width); });
+        const pinAreaW = PIN_RADIUS*2 + 8;
+        const leftW = pinAreaW + (maxLeftW > 0 ? maxLeftW + 8 : 0);
+        const rightW = pinAreaW + (maxRightW > 0 ? maxRightW + 8 : 0);
+        let contentW = leftW + rightW + 16;
+        let boxW = 0;
+        def.inputBoxes.forEach(box => {
+            let w = 110;
+            if (box.showSteppers) w += STEPPER_BTN_WIDTH + 4;
+            boxW = Math.max(boxW, w);
+        });
+        if (boxW > 0) contentW = Math.max(contentW, boxW + NODE_PADDING_X*2);
+        const width = Math.max(MIN_NODE_WIDTH, Math.max(titleW, contentW));
+        const pinsH = Math.max(def.inputs.length, def.outputs.length) * PIN_ROW_HEIGHT;
+        const boxesH = def.inputBoxes.length ? (def.inputBoxes.length * (INPUT_BOX_HEIGHT + INPUT_BOX_MARGIN) + INPUT_BOX_MARGIN) : 0;
+        const height = HEADER_HEIGHT + NODE_PADDING_Y + pinsH + boxesH + NODE_PADDING_Y;
+        return { width, height, headerHeight: HEADER_HEIGHT, pinRowsStartY: HEADER_HEIGHT + NODE_PADDING_Y, totalPinsHeight: pinsH, inputBoxesStartY: HEADER_HEIGHT + NODE_PADDING_Y + pinsH, inputBoxesTotalHeight: boxesH, leftSideW: leftW, rightSideW: rightW, pinAreaW };
+    }
+
+    function getPinWorldPos(node, pinId, isSource) {
+        const dims = calcNodeDimensions(node);
+        const def = getNodeDef(node.type);
+        const pins = isSource ? def.outputs : def.inputs;
+        const idx = pins.findIndex(p => p.id === pinId);
+        const pinY = node.y + dims.pinRowsStartY + idx * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2;
+        const pinX = isSource ? node.x + dims.width - dims.pinAreaW/2 - 4 : node.x + dims.pinAreaW/2 + 4;
+        return { x: pinX, y: pinY, dataType: pins[idx]?.dataType || 'exec' };
+    }
+
+    function isExecPin(nodeId, pinId) {
+        const node = nodes.find(n => n.id === nodeId);
+        if (!node) return false;
+        const def = getNodeDef(node.type);
+        return [...def.inputs, ...def.outputs].some(p => p.id === pinId && p.dataType === 'exec');
+    }
+
+    function getInputBoxRect(node, pinKey) {
+        const dims = calcNodeDimensions(node);
+        const def = getNodeDef(node.type);
+        const idx = def.inputBoxes.findIndex(b => b.pinKey === pinKey);
+        if (idx < 0) return null;
+        const ibStartY = node.y + dims.inputBoxesStartY;
+        const ibY = ibStartY + idx * (INPUT_BOX_HEIGHT + INPUT_BOX_MARGIN) + INPUT_BOX_MARGIN;
+        const ibX = node.x + NODE_PADDING_X;
+        const ibW = dims.width - NODE_PADDING_X*2;
+        return { x: ibX, y: ibY, w: ibW, h: INPUT_BOX_HEIGHT };
+    }
+
+    function getInputBoxText(node, pinKey) {
+        if (node.inputValues && node.inputValues[pinKey] !== undefined) return node.inputValues[pinKey];
+        const def = getNodeDef(node.type);
+        const box = def.inputBoxes.find(b => b.pinKey === pinKey);
+        return box ? (box.defaultValue || '') : '';
+    }
+
+    function setInputBoxText(node, pinKey, text) {
+        if (!node.inputValues) node.inputValues = {};
+        node.inputValues[pinKey] = text;
+    }
+
+    function resetBlinkTimer() {
+        if (blinkTimer) clearInterval(blinkTimer);
+        if (activeInput) activeInput.showCursor = true;
+        blinkTimer = setInterval(() => {
+            if (activeInput) {
+                activeInput.showCursor = !activeInput.showCursor;
+                forceRender();
+            } else {
+                clearInterval(blinkTimer);
+                blinkTimer = null;
+            }
+        }, 530);
+    }
+
+    function clearActiveInput() {
+        if (activeInput) {
+            activeInput = null;
+            if (blinkTimer) { clearInterval(blinkTimer); blinkTimer = null; }
+            forceRender();
+        }
+    }
+
+    function setActiveInput(nodeId, pinKey, cursorPos) {
+        if (activeInput && activeInput.nodeId === nodeId && activeInput.pinKey === pinKey) {
+            activeInput.cursorPos = cursorPos;
+        } else {
+            clearActiveInput();
+            activeInput = { nodeId, pinKey, cursorPos, showCursor: true };
+        }
+        resetBlinkTimer();
+        forceRender();
+    }
+
+    function getCursorPosFromClick(node, pinKey, worldX, worldY) {
+        const rect = getInputBoxRect(node, pinKey);
+        if (!rect) return 0;
+        const text = getInputBoxText(node, pinKey);
+        ctx.font = '12px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+        const def = getNodeDef(node.type);
+        const boxDef = def.inputBoxes.find(b => b.pinKey === pinKey);
+        const hasStepper = boxDef && boxDef.showSteppers;
+        const textAreaW = hasStepper ? rect.w - STEPPER_BTN_WIDTH - 4 : rect.w;
+        const clickX = worldX - rect.x - 6;
+        let bestPos = 0, bestDist = Math.abs(clickX);
+        for (let i = 0; i <= text.length; i++) {
+            const w = ctx.measureText(text.substring(0, i)).width;
+            if (w > textAreaW) continue;
+            const dist = Math.abs(clickX - w);
+            if (dist < bestDist) { bestDist = dist; bestPos = i; }
+        }
+        return bestPos;
+    }
+
+    function handleInputChar(char) {
+        if (!activeInput) return;
+        const node = nodes.find(n => n.id === activeInput.nodeId);
+        if (!node) { clearActiveInput(); return; }
+        const def = getNodeDef(node.type);
+        const box = def.inputBoxes.find(b => b.pinKey === activeInput.pinKey);
+        if (!box) return;
+        let text = getInputBoxText(node, activeInput.pinKey);
+        const pos = Math.min(activeInput.cursorPos, text.length);
+        if (box.type === 'number' && (char === '.' || char === '-')) {}
+        else if (box.type === 'number' && isNaN(parseInt(char)) && char !== '.' && char !== '-') return;
+        text = text.substring(0, pos) + char + text.substring(pos);
+        setInputBoxText(node, activeInput.pinKey, text);
+        activeInput.cursorPos = Math.min(pos + 1, text.length);
+        resetBlinkTimer();
+        pushState();
+        forceRender();
+    }
+
+    function handleDelete(backward) {
+        if (!activeInput) return;
+        const node = nodes.find(n => n.id === activeInput.nodeId);
+        if (!node) { clearActiveInput(); return; }
+        let text = getInputBoxText(node, activeInput.pinKey);
+        const pos = activeInput.cursorPos;
+        if (backward && pos > 0) { text = text.substring(0, pos-1) + text.substring(pos); activeInput.cursorPos = pos-1; }
+        else if (!backward && pos < text.length) { text = text.substring(0, pos) + text.substring(pos+1); }
+        setInputBoxText(node, activeInput.pinKey, text);
+        resetBlinkTimer();
+        pushState();
+        forceRender();
+    }
+
+    function handleCursorMove(direction) {
+        if (!activeInput) return;
+        const node = nodes.find(n => n.id === activeInput.nodeId);
+        if (!node) { clearActiveInput(); return; }
+        const text = getInputBoxText(node, activeInput.pinKey);
+        if (direction === 'left' && activeInput.cursorPos > 0) activeInput.cursorPos--;
+        if (direction === 'right' && activeInput.cursorPos < text.length) activeInput.cursorPos++;
+        resetBlinkTimer();
+        forceRender();
+    }
+
+    function hitTestStepper(node, pinKey, worldX, worldY) {
+        const rect = getInputBoxRect(node, pinKey);
+        if (!rect) return null;
+        const def = getNodeDef(node.type);
+        const boxDef = def.inputBoxes.find(b => b.pinKey === pinKey);
+        if (!boxDef || !boxDef.showSteppers) return null;
+        const btnAreaX = rect.x + rect.w - STEPPER_BTN_WIDTH;
+        const btnAreaY = rect.y;
+        const btnH = rect.h / 2;
+        if (worldX >= btnAreaX && worldX <= btnAreaX + STEPPER_BTN_WIDTH && worldY >= btnAreaY && worldY <= btnAreaY + rect.h) {
+            if (worldY <= btnAreaY + btnH) return 'up';
+            else return 'down';
+        }
+        return null;
+    }
+
+    function handleStepper(nodeId, pinKey, direction) {
+        const node = nodes.find(n => n.id === nodeId);
+        if (!node) return;
+        const def = getNodeDef(node.type);
+        const boxDef = def.inputBoxes.find(b => b.pinKey === pinKey);
+        if (!boxDef || !boxDef.showSteppers) return;
+        let currentText = getInputBoxText(node, pinKey);
+        let val = parseFloat(currentText);
+        if (isNaN(val)) val = 0;
+        const step = boxDef.step || 1;
+        if (direction === 'up') val += step;
+        else val -= step;
+        const newText = String(Math.round(val * 100) / 100);
+        setInputBoxText(node, pinKey, newText);
+        pushState();
+        forceRender();
+    }
+
+    function clearStepperRepeat() {
+        if (stepperRepeat) {
+            clearInterval(stepperRepeat);
+            stepperRepeat = null;
+            stepperRepeatDir = null;
+            stepperRepeatNodeId = null;
+            stepperRepeatPinKey = null;
+        }
+    }
+
+    function startStepperRepeat(nodeId, pinKey, direction) {
+        clearStepperRepeat();
+        stepperRepeatDir = direction;
+        stepperRepeatNodeId = nodeId;
+        stepperRepeatPinKey = pinKey;
+        stepperRepeat = setInterval(() => handleStepper(nodeId, pinKey, direction), 150);
+    }
+
+    function clearStepperActive() {
+        stepperActive = null;
+        forceRender();
+    }
+
+    // ---------- 渲染 ----------
+    function render() {
+        resizeCanvas();
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvasContainer.clientWidth, h = canvasContainer.clientHeight;
+        ctx.setTransform(1,0,0,1,0,0);
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        ctx.setTransform(dpr,0,0,dpr,0,0);
+        ctx.fillStyle = '#1a1a1a'; ctx.fillRect(0,0,w,h);
+        const gs = 40 * scale;
+        ctx.strokeStyle = 'rgba(255,255,255,0.04)'; ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = panX % gs; x < w; x += gs) { ctx.moveTo(x,0); ctx.lineTo(x,h); }
+        for (let y = panY % gs; y < h; y += gs) { ctx.moveTo(0,y); ctx.lineTo(w,y); }
+        ctx.stroke();
+        ctx.save();
+        ctx.translate(panX, panY);
+        ctx.scale(scale, scale);
+        connections.forEach(c => drawConnection(c));
+        if (isDraggingConnection && dragStartPin && tempLineEnd) drawTempLine(dragStartPin, tempLineEnd);
+        [...nodes].sort((a,b) => (a.zIndex||0) - (b.zIndex||0)).forEach(node => drawNode(node));
+        ctx.restore();
+    }
+
+    function drawConnection(conn) {
+        const fromNode = nodes.find(n => n.id === conn.fromNode);
+        const toNode = nodes.find(n => n.id === conn.toNode);
+        if (!fromNode || !toNode) return;
+        const from = getPinWorldPos(fromNode, conn.fromPin, true);
+        const to = getPinWorldPos(toNode, conn.toPin, false);
+        const offset = Math.min(Math.abs(to.x - from.x) * 0.5, 150);
+        ctx.beginPath(); ctx.moveTo(from.x, from.y);
+        ctx.bezierCurveTo(from.x + offset, from.y, to.x - offset, to.y, to.x, to.y);
+        ctx.strokeStyle = conn.id === selectedConnectionId ? '#ff0' : (conn.type === 'exec' ? '#fff' : '#00a8ff');
+        ctx.lineWidth = (conn.id === selectedConnectionId ? 3 : 2) / scale;
+        ctx.stroke();
+    }
+
+    function drawTempLine(pinInfo, endWorld) {
+        const node = nodes.find(n => n.id === pinInfo.nodeId);
+        if (!node) return;
+        const start = getPinWorldPos(node, pinInfo.pinId, pinInfo.pinType === 'source');
+        const offset = Math.min(Math.abs(endWorld.x - start.x) * 0.5, 150);
+        ctx.beginPath(); ctx.moveTo(start.x, start.y);
+        ctx.bezierCurveTo(start.x + offset, start.y, endWorld.x - offset, endWorld.y, endWorld.x, endWorld.y);
+        ctx.setLineDash([4/scale, 4/scale]);
+        ctx.strokeStyle = pinInfo.dataType === 'exec' ? '#fff' : '#00a8ff';
+        ctx.lineWidth = 2/scale; ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    function drawNode(node) {
+        const dims = calcNodeDimensions(node);
+        const def = getNodeDef(node.type);
+        const {x,y} = node, w = dims.width, h = dims.height;
+        ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 12/scale; ctx.shadowOffsetY = 4/scale;
+        ctx.beginPath(); roundRect(ctx, x, y, w, h, 8); ctx.fillStyle = '#2d2d2d'; ctx.fill();
+        ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+        if (node._executing || debugState.currentExecuting === node.id) {
+            ctx.strokeStyle = '#0f0'; ctx.lineWidth = 3/scale;
+            ctx.shadowColor = 'rgba(0,255,0,0.5)'; ctx.shadowBlur = 16/scale;
+        } else if (node.id === selectedNodeId) {
+            ctx.strokeStyle = '#ff0'; ctx.lineWidth = 2.5/scale;
+            ctx.shadowColor = 'rgba(255,255,0,0.4)'; ctx.shadowBlur = 10/scale;
+        } else {
+            ctx.strokeStyle = '#555'; ctx.lineWidth = 2/scale;
+        }
+        ctx.stroke(); ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0;
+        ctx.beginPath(); roundRectTop(ctx, x, y, w, dims.headerHeight, 8);
+        ctx.fillStyle = def.headerColor; ctx.fill();
+        if (node.breakpoint) {
+            ctx.fillStyle = '#e74c3c';
+            ctx.beginPath();
+            ctx.arc(x + 8, y + dims.headerHeight/2, 4, 0, Math.PI*2);
+            ctx.fill();
+        }
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 13px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+        ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+        ctx.fillText(def.label, x + w/2, y + dims.headerHeight/2);
+        const pinAreaW = dims.pinAreaW;
+        def.inputs.forEach((pin, i) => {
+            const py = y + dims.pinRowsStartY + i * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT/2;
+            const px = x + pinAreaW/2 + 4;
+            drawPin(px, py, pin.dataType);
+            if (pin.label) {
+                ctx.fillStyle = '#ddd'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+                ctx.fillText(pin.label + (pin.required ? '*' : ''), px + PIN_RADIUS + 6, py);
+            }
+        });
+        def.outputs.forEach((pin, i) => {
+            const py = y + dims.pinRowsStartY + i * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT/2;
+            const px = x + w - pinAreaW/2 - 4;
+            drawPin(px, py, pin.dataType);
+            if (pin.label) {
+                ctx.fillStyle = '#ddd'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+                ctx.fillText(pin.label, px - PIN_RADIUS - 6, py);
+            }
+        });
+        if (def.inputBoxes.length) {
+            const ibStartY = y + dims.inputBoxesStartY;
+            def.inputBoxes.forEach((box, idx) => {
+                const ibY = ibStartY + idx * (INPUT_BOX_HEIGHT + INPUT_BOX_MARGIN) + INPUT_BOX_MARGIN;
+                const ibX = x + NODE_PADDING_X;
+                const ibW = dims.width - NODE_PADDING_X*2;
+                const hasStepper = box.showSteppers || false;
+                const textAreaW = hasStepper ? ibW - STEPPER_BTN_WIDTH - 4 : ibW;
+                ctx.fillStyle = '#3a3a3a'; ctx.strokeStyle = '#666'; ctx.lineWidth = 1/scale;
+                ctx.beginPath(); roundRect(ctx, ibX, ibY, ibW, INPUT_BOX_HEIGHT, 4); ctx.fill(); ctx.stroke();
+                if (hasStepper) {
+                    const dividerX = ibX + textAreaW + 2;
+                    const btnAreaX = dividerX + 2;
+                    const btnW = STEPPER_BTN_WIDTH;
+                    const btnH = INPUT_BOX_HEIGHT / 2;
+                    const isUpPressed = stepperActive && stepperActive.nodeId === node.id &&
+                        stepperActive.pinKey === box.pinKey && stepperActive.direction === 'up';
+                    const isDownPressed = stepperActive && stepperActive.nodeId === node.id &&
+                        stepperActive.pinKey === box.pinKey && stepperActive.direction === 'down';
+                    ctx.strokeStyle = '#666'; ctx.lineWidth = 1/scale;
+                    ctx.beginPath();
+                    ctx.moveTo(dividerX, ibY + 4);
+                    ctx.lineTo(dividerX, ibY + INPUT_BOX_HEIGHT - 4);
+                    ctx.stroke();
+                    ctx.fillStyle = isUpPressed ? '#3a3a3a' : '#555';
+                    ctx.fillRect(btnAreaX, ibY, btnW, btnH);
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '8px sans-serif';
+                    ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+                    ctx.fillText('▲', btnAreaX + btnW/2, ibY + btnH/2);
+                    ctx.fillStyle = isDownPressed ? '#3a3a3a' : '#555';
+                    ctx.fillRect(btnAreaX, ibY + btnH, btnW, btnH);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillText('▼', btnAreaX + btnW/2, ibY + btnH + btnH/2);
+                    ctx.strokeStyle = '#666'; ctx.lineWidth = 1/scale;
+                    ctx.strokeRect(btnAreaX, ibY, btnW, btnH*2);
+                    ctx.beginPath(); roundRect(ctx, ibX, ibY, ibW, INPUT_BOX_HEIGHT, 4);
+                    ctx.strokeStyle = '#666'; ctx.lineWidth = 1/scale;
+                    ctx.stroke();
+                }
+                const text = getInputBoxText(node, box.pinKey);
+                const hasText = text && text.length > 0;
+                ctx.fillStyle = hasText ? '#fff' : '#aaa';
+                ctx.font = '12px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(ibX + 6, ibY, textAreaW - 12, INPUT_BOX_HEIGHT);
+                ctx.clip();
+                ctx.fillText(text || box.placeholder || '', ibX + 6, ibY + INPUT_BOX_HEIGHT/2);
+                ctx.restore();
+                const isActive = activeInput && activeInput.nodeId === node.id && activeInput.pinKey === box.pinKey;
+                if (isActive && activeInput.showCursor) {
+                    const cursorX = ibX + 6 + ctx.measureText(text.substring(0, activeInput.cursorPos)).width;
+                    if (cursorX <= ibX + textAreaW - 6) {
+                        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 / scale;
+                        ctx.beginPath();
+                        ctx.moveTo(cursorX, ibY + 4);
+                        ctx.lineTo(cursorX, ibY + INPUT_BOX_HEIGHT - 4);
+                        ctx.stroke();
+                    }
+                }
+            });
+        }
+    }
+
+    function drawPin(px, py, dataType) {
+        ctx.beginPath();
+        if (dataType === 'exec') { const r = PIN_RADIUS*0.85; ctx.rect(px - r, py - r, r*2, r*2); }
+        else ctx.arc(px, py, PIN_RADIUS, 0, Math.PI*2);
+        const color = { exec: '#fff', string: '#e84188', bool: '#e1b12c', int: '#00a8ff', float: '#44bd32' }[dataType] || '#aaa';
+        ctx.fillStyle = color; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.5/scale; ctx.stroke();
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+        ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+        ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+        ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+        ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y); ctx.closePath();
+    }
+    function roundRectTop(ctx, x, y, w, h, r) {
+        ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+        ctx.lineTo(x+w, y+h); ctx.lineTo(x, y+h); ctx.lineTo(x, y+r);
+        ctx.quadraticCurveTo(x, y, x+r, y); ctx.closePath();
+    }
+
+    // ---------- 命中检测 ----------
+    function hitTestPin(worldX, worldY) {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const node = nodes[i];
+            const def = getNodeDef(node.type);
+            const dims = calcNodeDimensions(node);
+            const pinAreaW = dims.pinAreaW;
+            for (let j = 0; j < def.inputs.length; j++) {
+                const pin = def.inputs[j];
+                const py = node.y + dims.pinRowsStartY + j * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT/2;
+                const px = node.x + pinAreaW/2 + 4;
+                if (Math.hypot(worldX - px, worldY - py) < PIN_HIT_RADIUS) {
+                    return { nodeId: node.id, pinId: pin.id, pinType: 'target', dataType: pin.dataType, node, pin };
+                }
+            }
+            for (let j = 0; j < def.outputs.length; j++) {
+                const pin = def.outputs[j];
+                const py = node.y + dims.pinRowsStartY + j * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT/2;
+                const px = node.x + dims.width - pinAreaW/2 - 4;
+                if (Math.hypot(worldX - px, worldY - py) < PIN_HIT_RADIUS) {
+                    return { nodeId: node.id, pinId: pin.id, pinType: 'source', dataType: pin.dataType, node, pin };
+                }
+            }
+        }
+        return null;
+    }
+
+    function hitTestNode(worldX, worldY) {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const node = nodes[i];
+            const dims = calcNodeDimensions(node);
+            if (worldX >= node.x && worldX <= node.x + dims.width && worldY >= node.y && worldY <= node.y + dims.height) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    function hitTestInputBox(worldX, worldY) {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const node = nodes[i];
+            const def = getNodeDef(node.type);
+            if (def.inputBoxes.length === 0) continue;
+            const dims = calcNodeDimensions(node);
+            const ibStartY = node.y + dims.inputBoxesStartY;
+            const ibW = dims.width - NODE_PADDING_X*2;
+            for (let j = 0; j < def.inputBoxes.length; j++) {
+                const box = def.inputBoxes[j];
+                const ibY = ibStartY + j * (INPUT_BOX_HEIGHT + INPUT_BOX_MARGIN) + INPUT_BOX_MARGIN;
+                const ibX = node.x + NODE_PADDING_X;
+                if (box.showSteppers) {
+                    const btnAreaX = ibX + ibW - STEPPER_BTN_WIDTH;
+                    if (worldX >= btnAreaX && worldX <= btnAreaX + STEPPER_BTN_WIDTH &&
+                        worldY >= ibY && worldY <= ibY + INPUT_BOX_HEIGHT) {
+                        continue;
+                    }
+                }
+                if (worldX >= ibX && worldX <= ibX + ibW && worldY >= ibY && worldY <= ibY + INPUT_BOX_HEIGHT) {
+                    return { node, pinKey: box.pinKey };
+                }
+            }
+        }
+        return null;
+    }
+
+    function hitTestConnection(worldX, worldY, threshold = 10) {
+        let best = null, bestDist = threshold;
+        for (const conn of connections) {
+            const fromNode = nodes.find(n => n.id === conn.fromNode);
+            const toNode = nodes.find(n => n.id === conn.toNode);
+            if (!fromNode || !toNode) continue;
+            const from = getPinWorldPos(fromNode, conn.fromPin, true);
+            const to = getPinWorldPos(toNode, conn.toPin, false);
+            const offset = Math.min(Math.abs(to.x - from.x) * 0.5, 150);
+            const dist = pointToBezierDist(worldX, worldY, from, to, offset);
+            if (dist < bestDist) { bestDist = dist; best = conn; }
+        }
+        return best;
+    }
+
+    function pointToBezierDist(px, py, from, to, offset) {
+        let minDist = Infinity;
+        const steps = 50;
+        for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const bx = bezierPoint(from.x, from.x + offset, to.x - offset, to.x, t);
+            const by = bezierPoint(from.y, from.y, to.y, to.y, t);
+            const d = Math.hypot(px - bx, py - by);
+            if (d < minDist) minDist = d;
+        }
+        return minDist;
+    }
+    function bezierPoint(p0, p1, p2, p3, t) { const mt = 1 - t; return mt*mt*mt*p0 + 3*mt*mt*t*p1 + 3*mt*t*t*p2 + t*t*t*p3; }
+
+    // ---------- 选择与删除 ----------
+    function selectNode(id) { selectedNodeId = id; selectedConnectionId = null; if (id) { const node = nodes.find(n => n.id === id); if (node) node.zIndex = ++maxZIndex; } forceRender(); }
+    function selectConnection(id) { selectedConnectionId = id; selectedNodeId = null; forceRender(); }
+    function clearAllSelections() { selectedNodeId = null; selectedConnectionId = null; forceRender(); }
+    function deleteSelected() { if (selectedNodeId) { deleteNode(selectedNodeId); pushState(); } else if (selectedConnectionId) { deleteConnection(selectedConnectionId); pushState(); } }
+    function deleteConnection(id) { connections = connections.filter(c => c.id !== id); if (selectedConnectionId === id) selectedConnectionId = null; forceRender(); }
+    function deleteNode(id) {
+        const node = nodes.find(n => n.id === id);
+        if (!node) return;
+        nodes = nodes.filter(n => n.id !== id);
+        connections.filter(c => c.fromNode === id || c.toNode === id).forEach(c => { if (selectedConnectionId === c.id) selectedConnectionId = null; });
+        connections = connections.filter(c => c.fromNode !== id && c.toNode !== id);
+        if (selectedNodeId === id) selectedNodeId = null;
+        if (activeInput && activeInput.nodeId === id) clearActiveInput();
+        clearStepperRepeat();
+        clearStepperActive();
+        forceRender();
+    }
+
+    function centerOnNode(nodeId) {
+        const node = nodes.find(n => n.id === nodeId);
+        if (!node) return;
+        const rect = canvasContainer.getBoundingClientRect();
+        panX = rect.width/2 - node.x * scale;
+        panY = rect.height/2 - node.y * scale;
+        forceRender();
+    }
+
+    // ---------- 创建节点与连线 ----------
+    function createNode(type, x, y, idOverride) {
+        const id = idOverride || 'node_' + (++nodeIdCounter);
+        const def = getNodeDef(type);
+        if (!def) return null;
+        const nodeObj = {
+            id, type, x, y, zIndex: ++maxZIndex,
+            data: { label: def.label, inputs: def.inputs.map(i=>({...i})), outputs: def.outputs.map(o=>({...o})) },
+            inputValues: {}, _outputValues: {}, _executing: false, breakpoint: false
+        };
+        def.inputBoxes.forEach(box => { nodeObj.inputValues[box.pinKey] = box.defaultValue || ''; });
+        nodes.push(nodeObj);
+        const num = parseInt(id.split('_')[1]);
+        if (!isNaN(num) && num >= nodeIdCounter) nodeIdCounter = num;
+        forceRender();
+        return nodeObj;
+    }
+
+    function addConnection(fromNode, fromPin, toNode, toPin) {
+        const toNodeObj = nodes.find(n => n.id === toNode);
+        if (toNodeObj) {
+            const def = getNodeDef(toNodeObj.type);
+            const targetPin = def.inputs.find(p => p.id === toPin);
+            if (targetPin && targetPin.dataType !== 'exec') {
+                connections.filter(c => c.toNode === toNode && c.toPin === toPin).forEach(c => deleteConnection(c.id));
+            }
+        }
+        const id = 'conn_' + (++connectionIdCounter);
+        const type = getConnectionType(fromNode, fromPin, toNode, toPin);
+        connections.push({ id, fromNode, fromPin, toNode, toPin, type });
+        forceRender();
+        pushState();
+    }
+
+    function addConnectionWithoutHistory(fromNode, fromPin, toNode, toPin, idOverride) {
+        const toNodeObj = nodes.find(n => n.id === toNode);
+        if (toNodeObj) {
+            const def = getNodeDef(toNodeObj.type);
+            const targetPin = def.inputs.find(p => p.id === toPin);
+            if (targetPin && targetPin.dataType !== 'exec') {
+                connections.filter(c => c.toNode === toNode && c.toPin === toPin).forEach(c => {
+                    connections = connections.filter(cc => cc.id !== c.id);
+                });
+            }
+        }
+        const id = idOverride || 'conn_' + (++connectionIdCounter);
+        const type = getConnectionType(fromNode, fromPin, toNode, toPin);
+        connections.push({ id, fromNode, fromPin, toNode, toPin, type });
+        if (idOverride) { const num = parseInt(id.split('_')[1]); if (!isNaN(num) && num >= connectionIdCounter) connectionIdCounter = num; }
+        forceRender();
+    }
+
+    function getConnectionType(fromNode, fromPin, toNode, toPin) {
+        return (isExecPin(fromNode, fromPin) && isExecPin(toNode, toPin)) ? 'exec' : 'data';
+    }
+
+    // ---------- 历史记录 ----------
+    function deepCopyState() {
+        const nodesCopy = nodes.map(n => ({
+            id: n.id, type: n.type, x: n.x, y: n.y, zIndex: n.zIndex,
+            inputValues: { ...n.inputValues }, breakpoint: n.breakpoint,
+            data: { label: n.data.label, inputs: n.data.inputs.map(i=>({...i})), outputs: n.data.outputs.map(o=>({...o})) }
+        }));
+        const connsCopy = connections.map(c => ({ id: c.id, fromNode: c.fromNode, fromPin: c.fromPin, toNode: c.toNode, toPin: c.toPin, type: c.type }));
+        return { nodes: nodesCopy, connections: connsCopy };
+    }
+
+    function pushState() {
+        if (historyIndex < historyStack.length - 1) historyStack.splice(historyIndex + 1);
+        historyStack.push(deepCopyState());
+        if (++historyIndex > MAX_HISTORY) { historyStack.shift(); historyIndex--; }
+    }
+
+    function undo() { if (historyIndex <= 0) return; historyIndex--; restoreFromHistory(historyStack[historyIndex]); }
+    function redo() { if (historyIndex >= historyStack.length - 1) return; historyIndex++; restoreFromHistory(historyStack[historyIndex]); }
+
+    function restoreFromHistory(state) {
+        nodes = []; connections = []; clearActiveInput();
+        selectedNodeId = null; selectedConnectionId = null;
+        nodeIdCounter = 0; connectionIdCounter = 0; maxZIndex = 10;
+        state.nodes.forEach(nData => {
+            const node = createNode(nData.type, nData.x, nData.y, nData.id);
+            if (node) {
+                node.zIndex = nData.zIndex || ++maxZIndex;
+                node.inputValues = { ...nData.inputValues };
+                node.breakpoint = nData.breakpoint || false;
+            }
+        });
+        state.connections.forEach(cData => addConnectionWithoutHistory(cData.fromNode, cData.fromPin, cData.toNode, cData.toPin, cData.id));
+        forceRender();
+    }
+
+    // ---------- 日志与执行 ----------
+    function addLog(msg, clickNodeId) {
+        const div = document.createElement('div');
+        div.className = 'log-line';
+        div.textContent = msg;
+        if (clickNodeId) { div.classList.add('clickable'); div.addEventListener('click', () => { selectNode(clickNodeId); centerOnNode(clickNodeId); }); }
+        logContainer.appendChild(div);
+        logContainer.scrollTop = logContainer.scrollHeight;
+    }
+    function clearLog() { logContainer.innerHTML = ''; }
+
+    function clearAllExecutingHighlights() { nodes.forEach(n => { n._executing = false; }); forceRender(); }
+
+    function precheck() {
+        const errors = [];
+        nodes.forEach(node => {
+            const def = getNodeDef(node.type);
+            def.inputs.forEach(pin => {
+                if (pin.required && pin.dataType !== 'exec') {
+                    if (!connections.some(c => c.toNode === node.id && c.toPin === pin.id)) {
+                        errors.push({ msg: `${def.label} (${node.id}) 的 "${pin.label||pin.id}" 引脚缺少必需连线`, nodeId: node.id });
+                    }
+                }
+            });
+        });
+        return errors;
+    }
+
+    async function startExecution(debug = false) {
+        if (isRunning) return;
+        const eventNode = nodes.find(n => n.type === 'event');
+        if (!eventNode) { addLog('❌ 未找到开始节点'); return; }
+        clearLog();
+        const errors = precheck();
+        if (errors.length) { addLog('❌ 运行前检查失败：'); errors.forEach(e => addLog('  • ' + e.msg, e.nodeId)); return; }
+        
+        debugMode = debug;
+        isRunning = true;
+        debugState.isPaused = false;
+        debugState.stepMode = false;
+        debugState.pausePromise = null;
+        debugState.resolvePause = null;
+        updateDebugButtons();
+        toggleBtn.textContent = '■ 停止';
+        toggleBtn.classList.add('stop-state');
+        debugBtn.textContent = '■ 停止';
+        debugBtn.classList.add('stop-state');
+
+        if (debug) {
+            debugState.isPaused = true;
+            addLog('🐞 Debug 模式启动，已在首个节点前暂停');
+        }
+
+        nodes.forEach(n => {
+            if (n.type === 'text_var' || n.type === 'number_var') {
+                const val = n.inputValues?.['value'] ?? (n.type === 'number_var' ? '0' : 'Hello World');
+                n._outputValues = { value: n.type === 'number_var' ? parseFloat(val) || 0 : String(val) };
+            } else n._outputValues = {};
+        });
+
+        function getInputValue(nodeId, pinId, dataType) {
+            const conn = connections.find(c => c.toNode === nodeId && c.toPin === pinId);
+            if (conn) {
+                const src = nodes.find(n => n.id === conn.fromNode);
+                if (src && src._outputValues && src._outputValues[conn.fromPin] !== undefined) return src._outputValues[conn.fromPin];
+            }
+            const node = nodes.find(n => n.id === nodeId);
+            if (node && node.inputValues && node.inputValues[pinId] !== undefined) {
+                const v = node.inputValues[pinId];
+                return (dataType === 'int' || dataType === 'float') ? (parseFloat(v) || 0) : String(v);
+            }
+            return null;
+        }
+
+        async function executeNode(nodeId) {
+            if (!isRunning) return;
+            await handleDebugPause(nodeId);
+            if (!isRunning) return;
+            const node = nodes.find(n => n.id === nodeId);
+            if (!node || node.type === 'text_var' || node.type === 'number_var') return;
+            node._executing = true; forceRender();
+            const def = getNodeDef(node.type);
+            const dataValues = {};
+            def.inputs.filter(p => p.dataType !== 'exec').forEach(p => { dataValues[p.id] = getInputValue(nodeId, p.id, p.dataType); });
+            try {
+                switch (node.type) {
+                    case 'event': break;
+                    case 'print':
+                        if (dataValues['str'] == null) { addLog('❌ [打印文本] 缺少文本输入'); node._executing = false; forceRender(); return; }
+                        addLog(`[打印] ${dataValues['str']}`); break;
+                    case 'branch':
+                        node._executing = false; forceRender();
+                        const next = dataValues['cond'] !== false ? 'true' : 'false';
+                        const branchConns = connections.filter(c => c.fromNode === nodeId && c.fromPin === next);
+                        await Promise.all(branchConns.map(conn => executeNode(conn.toNode)));
+                        return;
+                    case 'max':
+                        const a = parseFloat(dataValues['a']) || 0, b = parseFloat(dataValues['b']) || 0, max = Math.max(a,b);
+                        addLog(`[最大值] A=${a}, B=${b}, 结果=${max}`); node._outputValues['max'] = max; break;
+                    case 'num_to_str':
+                        const num = parseFloat(dataValues['num']) || 0; node._outputValues['str'] = String(num);
+                        addLog(`[数字转文本] ${num} → '${node._outputValues['str']}'`); break;
+                    case 'delay':
+                        const duration = parseFloat(dataValues['duration']) || 0;
+                        addLog(`[延迟] 等待 ${duration} 秒...`); node._executing = false; forceRender();
+                        await new Promise(r => setTimeout(r, duration*1000));
+                        if (!isRunning) return;
+                        addLog(`[延迟] 完成`); node._executing = true; forceRender(); break;
+                }
+            } catch (err) { addLog('❌ 执行出错：' + err.message); }
+            node._executing = false; forceRender();
+            const execConns = connections.filter(c => c.fromNode === nodeId && c.fromPin === 'exec_out');
+            if (execConns.length > 0) {
+                await Promise.all(execConns.map(conn => executeNode(conn.toNode)));
+            }
+        }
+
+        try {
+            await executeNode(eventNode.id);
+            if (isRunning) addLog('✅ 执行完毕');
+        } catch (err) { addLog('❌ 执行出错：' + err.message); }
+        finally {
+            isRunning = false;
+            debugMode = false;
+            debugState.isPaused = false;
+            debugState.stepMode = false;
+            resumeAll();
+            debugState.pausePromise = null;
+            debugState.resolvePause = null;
+            updateDebugButtons();
+            toggleBtn.textContent = '▶ 运行';
+            toggleBtn.classList.remove('stop-state');
+            debugBtn.textContent = '🐞 Debug';
+            debugBtn.classList.remove('stop-state');
+            clearAllExecutingHighlights();
+        }
+    }
+
+    function stopExecution() {
+        if (isRunning) {
+            isRunning = false;
+            resumeAll();
+            addLog('⏹ 停止请求已发送');
+            toggleBtn.textContent = '▶ 运行';
+            toggleBtn.classList.remove('stop-state');
+            debugBtn.textContent = '🐞 Debug';
+            debugBtn.classList.remove('stop-state');
+            debugMode = false;
+            updateDebugButtons();
+        }
+    }
+
+    // ---------- 导入导出 ----------
+    function exportBlueprint() {
+        const json = JSON.stringify(deepCopyState(), null, 2);
+        const blob = new Blob([json], {type:'application/json'});
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'blueprint.json'; a.click();
+        addLog('📥 蓝图已导出');
+    }
+
+    function importBlueprint(file) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            try {
+                const state = JSON.parse(e.target.result);
+                if (!state.nodes || !state.connections) throw new Error('格式无效');
+                nodes = []; connections = []; clearActiveInput(); clearAllSelections();
+                nodeIdCounter = 0; connectionIdCounter = 0; maxZIndex = 10;
+                state.nodes.forEach(nData => {
+                    const node = createNode(nData.type, nData.x, nData.y, nData.id);
+                    if (node && nData.inputValues) node.inputValues = { ...nData.inputValues };
+                    if (node) node.breakpoint = nData.breakpoint || false;
+                });
+                state.connections.forEach(cData => addConnectionWithoutHistory(cData.fromNode, cData.fromPin, cData.toNode, cData.toPin, cData.id));
+                forceRender(); pushState(); addLog('📤 蓝图已导入');
+            } catch (err) { addLog('❌ 导入失败：' + err.message); }
+        };
+        reader.readAsText(file);
+        importFileInput.value = '';
+    }
+
+    // ---------- 事件绑定 ----------
+    canvasContainer.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; });
+    canvasContainer.addEventListener('drop', e => {
+        e.preventDefault();
+        const type = e.dataTransfer.getData('text/plain');
+        if (!type) return;
+        const pos = getCanvasPos(e);
+        createNode(type, pos.worldX, pos.worldY);
+        pushState();
+    });
+
+    canvasContainer.addEventListener('mousedown', e => {
+        if (e.button !== 0) return;
+        const pos = getCanvasPos(e);
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const node = nodes[i];
+            const def = getNodeDef(node.type);
+            for (const box of def.inputBoxes) {
+                const stepperDir = hitTestStepper(node, box.pinKey, pos.worldX, pos.worldY);
+                if (stepperDir) {
+                    e.preventDefault(); e.stopPropagation();
+                    stepperActive = { nodeId: node.id, pinKey: box.pinKey, direction: stepperDir };
+                    handleStepper(node.id, box.pinKey, stepperDir);
+                    startStepperRepeat(node.id, box.pinKey, stepperDir);
+                    forceRender();
+                    return;
+                }
+            }
+        }
+        const inputHit = hitTestInputBox(pos.worldX, pos.worldY);
+        if (inputHit) {
+            e.preventDefault(); e.stopPropagation();
+            const node = inputHit.node;
+            node.zIndex = ++maxZIndex;
+            selectNode(node.id);
+            const cursorPos = getCursorPosFromClick(node, inputHit.pinKey, pos.worldX, pos.worldY);
+            setActiveInput(node.id, inputHit.pinKey, cursorPos);
+            return;
+        }
+        const pinHit = hitTestPin(pos.worldX, pos.worldY);
+        if (pinHit) {
+            e.preventDefault(); e.stopPropagation();
+            isDraggingConnection = true; dragStartPin = pinHit; tempLineEnd = { x: pos.worldX, y: pos.worldY };
+            const node = nodes.find(n => n.id === pinHit.nodeId);
+            if (node) node.zIndex = ++maxZIndex;
+            clearActiveInput();
+            forceRender(); return;
+        }
+        const connHit = hitTestConnection(pos.worldX, pos.worldY, 10/scale);
+        if (connHit && !hitTestNode(pos.worldX, pos.worldY)) {
+            e.preventDefault();
+            selectConnection(connHit.id);
+            clearActiveInput();
+            return;
+        }
+        const nodeHit = hitTestNode(pos.worldX, pos.worldY);
+        if (nodeHit) {
+            e.preventDefault();
+            nodeHit.zIndex = ++maxZIndex;
+            selectNode(nodeHit.id);
+            clearActiveInput();
+            nodeDragInfo = { nodeId: nodeHit.id, startX: nodeHit.x, startY: nodeHit.y, mouseStartWorldX: pos.worldX, mouseStartWorldY: pos.worldY, moved: false };
+            forceRender(); return;
+        }
+        clearAllSelections(); clearActiveInput();
+        isPanning = true; lastMouseX = e.clientX; lastMouseY = e.clientY;
+        canvasContainer.classList.add('grabbing');
+    });
+
+    document.addEventListener('mousemove', e => {
+        const pos = getCanvasPos(e);
+        if (isDraggingConnection && dragStartPin) {
+            tempLineEnd = { x: pos.worldX, y: pos.worldY }; forceRender();
+            const pinHit = hitTestPin(pos.worldX, pos.worldY);
+            canvasContainer.classList.toggle('crosshair-cursor', pinHit && pinHit.nodeId !== dragStartPin.nodeId && pinHit.pinType !== dragStartPin.pinType);
+            return;
+        }
+        if (nodeDragInfo) {
+            const dx = pos.worldX - nodeDragInfo.mouseStartWorldX, dy = pos.worldY - nodeDragInfo.mouseStartWorldY;
+            if (!nodeDragInfo.moved && (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD)) nodeDragInfo.moved = true;
+            if (nodeDragInfo.moved) {
+                const node = nodes.find(n => n.id === nodeDragInfo.nodeId);
+                if (node) { node.x = nodeDragInfo.startX + dx; node.y = nodeDragInfo.startY + dy; forceRender(); }
+            }
+            return;
+        }
+        if (isPanning) { const dx = e.clientX - lastMouseX, dy = e.clientY - lastMouseY; panX += dx; panY += dy; lastMouseX = e.clientX; lastMouseY = e.clientY; forceRender(); return; }
+        if (stepperActive) {
+            const node = nodes.find(n => n.id === stepperActive.nodeId);
+            if (node) {
+                const currentDir = hitTestStepper(node, stepperActive.pinKey, pos.worldX, pos.worldY);
+                if (currentDir !== stepperActive.direction) clearStepperActive();
+            } else clearStepperActive();
+        }
+        const nearConn = hitTestConnection(pos.worldX, pos.worldY, 8/scale);
+        const nearNode = hitTestNode(pos.worldX, pos.worldY);
+        const nearPin = hitTestPin(pos.worldX, pos.worldY);
+        if (nearPin) canvasContainer.style.cursor = 'crosshair';
+        else if (nearConn && !nearNode) canvasContainer.style.cursor = 'pointer';
+        else if (nearNode) canvasContainer.style.cursor = 'move';
+        else canvasContainer.style.cursor = 'default';
+    });
+
+    document.addEventListener('mouseup', e => {
+        clearStepperRepeat();
+        clearStepperActive();
+        const pos = getCanvasPos(e);
+        if (isDraggingConnection && dragStartPin) {
+            const pinHit = hitTestPin(pos.worldX, pos.worldY);
+            if (pinHit && pinHit.nodeId !== dragStartPin.nodeId && pinHit.pinType !== dragStartPin.pinType) {
+                if (dragStartPin.pinType === 'source' && pinHit.pinType === 'target') addConnection(dragStartPin.nodeId, dragStartPin.pinId, pinHit.nodeId, pinHit.pinId);
+                else if (dragStartPin.pinType === 'target' && pinHit.pinType === 'source') addConnection(pinHit.nodeId, pinHit.pinId, dragStartPin.nodeId, dragStartPin.pinId);
+            }
+            isDraggingConnection = false; dragStartPin = null; tempLineEnd = null;
+            canvasContainer.classList.remove('crosshair-cursor'); forceRender(); return;
+        }
+        if (nodeDragInfo) { if (nodeDragInfo.moved) pushState(); nodeDragInfo = null; forceRender(); return; }
+        if (isPanning) { isPanning = false; canvasContainer.classList.remove('grabbing'); }
+    });
+
+    canvasContainer.addEventListener('wheel', e => {
+        e.preventDefault();
+        const pos = getCanvasPos(e);
+        const worldX = pos.worldX, worldY = pos.worldY;
+        const delta = e.deltaY > 0 ? 0.9 : 1.1;
+        const newScale = Math.min(Math.max(0.2, scale * delta), 3);
+        panX = (e.clientX - canvasContainer.getBoundingClientRect().left) - worldX * newScale;
+        panY = (e.clientY - canvasContainer.getBoundingClientRect().top) - worldY * newScale;
+        scale = newScale;
+        forceRender();
+    }, { passive: false });
+
+    document.addEventListener('keydown', e => {
+        if (activeInput) {
+            if (e.key === 'Backspace') { e.preventDefault(); handleDelete(true); }
+            else if (e.key === 'Delete') { e.preventDefault(); handleDelete(false); }
+            else if (e.key === 'ArrowLeft') { e.preventDefault(); handleCursorMove('left'); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); handleCursorMove('right'); }
+            else if (e.key === 'Escape') { e.preventDefault(); clearActiveInput(); }
+            else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); handleInputChar(e.key); }
+            return;
+        }
+        if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+        if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+        if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+        if (e.key === 'Escape') { clearAllSelections(); clearActiveInput(); }
+    });
+
+    canvasContainer.addEventListener('click', e => {
+        if (activeInput) {
+            const pos = getCanvasPos(e);
+            const inputHit = hitTestInputBox(pos.worldX, pos.worldY);
+            if (!inputHit || inputHit.node.id !== activeInput.nodeId || inputHit.pinKey !== activeInput.pinKey) {
+                clearActiveInput();
+            }
+        }
+    });
+
+    toggleBtn.addEventListener('click', () => isRunning ? stopExecution() : startExecution(false));
+    debugBtn.addEventListener('click', () => isRunning ? stopExecution() : startExecution(true));
+    pauseBtn.addEventListener('click', () => {
+        if (debugState.isPaused) resumeDebug();
+        else if (isRunning) {
+            debugState.isPaused = true;
+            updateDebugButtons();
+            addLog('⏸ 请求暂停...');
+        }
+    });
+    stepBtn.addEventListener('click', () => { if (debugState.isPaused) stepDebug(); });
+    clearBtn.addEventListener('click', clearLog);
+    exportBtn.addEventListener('click', exportBlueprint);
+    importBtn.addEventListener('click', () => importFileInput.click());
+    importFileInput.addEventListener('change', e => { if (e.target.files[0]) importBlueprint(e.target.files[0]); });
+
+    let isResizing = false;
+    resizeHandle.addEventListener('mousedown', e => {
+        e.preventDefault(); isResizing = true;
+        const startY = e.clientY, startH = outputPanelWrapper.offsetHeight;
+        const onMove = ev => { let h = startH + (startY - ev.clientY); h = Math.max(60, Math.min(h, window.innerHeight*0.6)); outputPanelWrapper.style.height = h+'px'; forceRender(); };
+        const onUp = () => { isResizing = false; document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
+        document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+    });
+
+    window.addEventListener('resize', () => { resizeCanvas(); forceRender(); });
+
+    function initExample() {
+        const ev = createNode('event', 200, 300);
+        const t1 = createNode('text_var', 500, 130);
+        const p1 = createNode('print', 720, 80);
+        const d1 = createNode('delay', 1020, 140);
+        const nd1 = createNode('number_var', 820, 40);
+        const t2 = createNode('text_var', 500, 440);
+        const p2 = createNode('print', 720, 400);
+        const d2 = createNode('delay', 1020, 460);
+        const nd2 = createNode('number_var', 820, 350);
+        if (!ev || !t1 || !p1 || !d1 || !nd1 || !t2 || !p2 || !d2 || !nd2) return;
+        t1.inputValues['value'] = '第一路消息'; t2.inputValues['value'] = '第二路消息';
+        nd1.inputValues['value'] = '0.8'; nd2.inputValues['value'] = '1.2';
+        addConnectionWithoutHistory(ev.id, 'exec_out', p1.id, 'exec_in');
+        addConnectionWithoutHistory(ev.id, 'exec_out', p2.id, 'exec_in');
+        addConnectionWithoutHistory(p1.id, 'exec_out', d1.id, 'exec_in');
+        addConnectionWithoutHistory(d1.id, 'exec_out', p1.id, 'exec_in');
+        addConnectionWithoutHistory(p2.id, 'exec_out', d2.id, 'exec_in');
+        addConnectionWithoutHistory(d2.id, 'exec_out', p2.id, 'exec_in');
+        addConnectionWithoutHistory(t1.id, 'value', p1.id, 'str');
+        addConnectionWithoutHistory(t2.id, 'value', p2.id, 'str');
+        addConnectionWithoutHistory(nd1.id, 'value', d1.id, 'duration');
+        addConnectionWithoutHistory(nd2.id, 'value', d2.id, 'duration');
+        forceRender(); pushState();
+    }
+
+    resizeCanvas();
+    initExample();
+    updateDebugButtons();
+    console.log('✅ 蓝图编辑器 (完整可运行版) 已启动');
+})();
+</script>
+</body>
+</html>
